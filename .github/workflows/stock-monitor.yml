@@ -14,6 +14,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install requests
+      - name: Send initialized alert on manual run
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          curl -fsS -H "Title: Joker 2 Monitor Initialized" -H "Tags: white_check_mark" \
+            -d "Runner started for Joker 2 Reverse (EU 41 / 68543921487925)" \
+            "https://ntfy.sh/${NTFY_TOPIC}"
       - env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           TARGET_VARIANT_ID: "68543921487925"
