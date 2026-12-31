@@ -10,12 +10,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install requests
-      - env:
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Send initialized alert on manual run
+        if: github.event_name == 'workflow_dispatch'
+        env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          TARGET_VARIANT_ID: ""
+        run: |
+          curl -fsS \
+            -H "Title: Joker 2 Monitor Initialized" \
+            -H "Tags: white_check_mark" \
+            -d "Runner started for Joker 2 Reverse (M 8 / W 9.5 | 44942110425141)" \
+            "https://ntfy.sh/${NTFY_TOPIC}"
+
+      - name: Check EU 41 stock
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          BASE_URL: "https://361sport.com"
+          PRODUCT_HANDLE: "joker-2-reverse"
           PRODUCT_JSON_URL: "https://361sport.com/products/joker-2-reverse.js"
+          TARGET_VARIANT_ID: "44942110425141"
+          TARGET_SIZE: "M 8 / W 9.5"
+          VERIFY_CART: "true"
         run: python check_stock.py
