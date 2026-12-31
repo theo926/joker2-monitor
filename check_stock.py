@@ -1,100 +1,133 @@
-#Theoscripts 2026-2027
+#Copyright TheoScripts 2026-2027
 
 import os
-import sys
+import re
 import requests
 
+BASE_URL = os.environ.get("BASE_URL", "https://361sport.com").rstrip("/")
+PRODUCT_HANDLE = os.environ.get("PRODUCT_HANDLE", "joker-2-reverse")
 PRODUCT_JSON_URL = os.environ.get(
     "PRODUCT_JSON_URL",
-    "https://361sport.com/products/joker-2-reverse.js",
+    f"{BASE_URL}/products/{PRODUCT_HANDLE}.js",
 )
-TARGET_VARIANT_ID = os.environ.get("TARGET_VARIANT_ID", "68543921487925").strip()
-NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
-NTFY_SERVER = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
-BASE_PRODUCT_URL = "https://361sport.com/products/joker-2-reverse"
+TARGET_VARIANT_ID = os.environ.get("TARGET_VARIANT_ID", "44942110425141").strip()
+TARGET_SIZE = os.environ.get("TARGET_SIZE", "M 8 / W 9.5")
+NTFY_TOPIC = os.environ["NTFY_TOPIC"].strip()
+VERIFY_CART = os.environ.get("VERIFY_CART", "true").lower() in {"1", "true", "yes"}
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    ),
+    "Accept": "application/json,text/plain,*/*",
+}
 
 
-def send_ntfy(title: str, message: str, click_url: str) -> None:
-  if not NTFY_TOPIC:
-    raise RuntimeError("NTFY_TOPIC environment variable is not set.")
-
-  headers = {
-      "Title": title,
-      "Priority": "urgent",
-      "Tags": "shoe,rotating_light",
-      "Click": click_url,
-  }
-  resp = requests.post(
-      f"{NTFY_SERVER}/{NTFY_TOPIC}",
-      data=message.encode("utf-8"),
-      headers=headers,
-      timeout=15,
-  )
-  resp.raise_for_status()
+def normalize_size(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").replace("\\/", "/")).strip().lower()
 
 
-def is_eu_41(variant: dict) -> bool:
-  title = " ".join(str(variant.get("title", "")).upper().split())
-  return (
-      "EU 41" in title
-      or "EU41" in title
-      or title.startswith("41 ")
-      or title == "41"
-      or "M 8 " in title
-      or "M 8/" in title
-      or "M8/" in title
-      or "M8 " in title
-      or title == "M8"
-      or title == "8"
-  )
+def find_variant(variants: list[dict]) -> dict | None:
+    if TARGET_VARIANT_ID:
+        for v in variants:
+            if str(v.get("id", "")) == TARGET_VARIANT_ID:
+                return v
+        return None
+
+    target = normalize_size(TARGET_SIZE)
+    for v in variants:
+        candidates = (
+            v.get("title", ""),
+            v.get("option1", ""),
+            v.get("public_title", ""),
+        )
+        if any(normalize_size(c) == target for c in candidates):
+            return v
+    return None
+
+
+def verify_addable_to_cart(variant_id: int) -> tuple[bool, str]:
+    session = requests.Session()
+    session.headers.update(HEADERS)
+
+    resp = session.post(
+        f"{BASE_URL}/cart/add.js",
+        json={"id": variant_id, "quantity": 1},
+        timeout=20,
+    )
+
+    # Best-effort cleanup so any probe cookie/cart state stays tidy
+    try:
+        session.post(f"{BASE_URL}/cart/clear.js", timeout=10)
+    except requests.RequestException:
+        pass
+
+    if resp.status_code == 200:
+        return True, "cart/add.js returned 200"
+
+    snippet = resp.text.strip().replace("\n", " ")[:180]
+    return False, f"cart/add.js returned {resp.status_code}: {snippet}"
+
+
+def send_ntfy(title: str, message: str, link: str, tags: str = "shoe") -> None:
+    requests.post(
+        f"https://ntfy.sh/{NTFY_TOPIC}",
+        headers={
+            "Title": title,
+            "Tags": tags,
+            "Click": link,
+        },
+        data=message.encode("utf-8"),
+        timeout=15,
+    ).raise_for_status()
 
 
 def main() -> None:
-  headers = {
-      "User-Agent": (
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-          "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-      ),
-      "Accept": "application/json,text/plain,*/*",
-  }
-  resp = requests.get(PRODUCT_JSON_URL, headers=headers, timeout=15)
-  resp.raise_for_status()
-  data = resp.json()
+    resp = requests.get(PRODUCT_JSON_URL, headers=HEADERS, timeout=20)
+    resp.raise_for_status()
+    data = resp.json()
 
-  variants = data.get("variants", [])
-  target = None
+    variants = data.get("variants", [])
+    variant = find_variant(variants)
+    if not variant:
+        print(
+            f"Target variant not found (id={TARGET_VARIANT_ID or 'none'}, "
+            f"size={TARGET_SIZE}). Available sizes: "
+            f"{[v.get('title') for v in variants]}"
+        )
+        return
 
-  if TARGET_VARIANT_ID:
-    target = next(
-        (v for v in variants if str(v.get("id")) == TARGET_VARIANT_ID),
-        None,
+    variant_id = int(variant["id"])
+    title = variant.get("title") or TARGET_SIZE
+    sku = variant.get("sku") or ""
+    available = variant.get("available") is True
+    inv_mgmt = variant.get("inventory_management")
+    link = f"{BASE_URL}/products/{PRODUCT_HANDLE}?variant={variant_id}"
+
+    print(
+        f"Matched {title} (id={variant_id}, sku={sku}, "
+        f"available={available}, inventory_management={inv_mgmt})"
     )
 
-  if not target:
-    target = next((v for v in variants if is_eu_41(v)), None)
+    if not available:
+        print("JSON reports unavailable; no alert sent.")
+        return
 
-  if not target:
-    available_titles = [f"{v.get('id')}: {v.get('title')}" for v in variants]
-    print("Could not match EU 41. Available variants:")
-    for line in available_titles:
-      print(" -", line)
-    sys.exit(0)
+    if VERIFY_CART:
+        ok, reason = verify_addable_to_cart(variant_id)
+        print(f"Cart verification: {reason}")
+        if not ok:
+            print("Suppressed false-positive alert because cart probe failed.")
+            return
 
-  variant_id = target.get("id")
-  variant_title = target.get("title", str(variant_id))
-  click_url = f"{BASE_PRODUCT_URL}?variant={variant_id}"
-
-  if target.get("available"):
-    msg = f"Joker 2 'Reverse' EU 41 ({variant_title}) is in stock!\n{click_url}"
     send_ntfy(
-        title="Joker 2 'Reverse' EU 41 In Stock!",
-        message=msg,
-        click_url=click_url,
+        title="Joker 2 Reverse EU 41 In Stock",
+        message=f"{title} (id {variant_id}) passed stock check on {BASE_URL}.",
+        link=link,
     )
-    print(f"Alert sent via ntfy for {variant_title} ({variant_id})")
-  else:
-    print(f"Out of stock: {variant_title} ({variant_id})")
+    print(f"Alert sent for {title} ({variant_id}).")
 
 
 if __name__ == "__main__":
-  main()
+    main()
